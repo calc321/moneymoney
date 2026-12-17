@@ -16,6 +16,10 @@ local FAKE_TEST_KEY_SECRET = "YAXI"
 local TEST_KEY_BINARY = base64.decode(FAKE_TEST_KEY_SECRET) or error("Failed to decode key")
 
 local DEMO_IBAN = fixtures.DEMO_IBAN
+local OTHER_IBAN = "DE89370400440532013000"
+local DEMO_KEY = "iban:EUR:" .. DEMO_IBAN
+local OTHER_KEY = "iban:EUR:" .. OTHER_IBAN
+local BALANCE_REFS = { { iban = DEMO_IBAN, currency = "EUR" }, { iban = OTHER_IBAN, currency = "EUR" } }
 
 ---Encode a YAXI-style result JWT with the given data payload.
 ---@param data any
@@ -88,21 +92,21 @@ context("yaxi.result", function()
             },
           },
         },
-        missingAccounts = { { iban = "DE89370400440532013000" } },
+        missingAccounts = { { iban = OTHER_IBAN } },
       }
       local token = encodeResultJWT(balancesData)
       local sess = mockSession()
       sess.result = mockResult(token)
 
-      result.cacheBalances(sess, sess:resultData())
+      result.cacheBalances(sess, BALANCE_REFS, sess:resultData())
 
       assert.is_not_nil(sess.balancesCache)
-      local cached = sess.balancesCache[DEMO_IBAN]
+      local cached = sess.balancesCache[DEMO_KEY]
       assert.is_not_nil(cached)
       assert.are_equal(12500.00, cached.balance)
       assert.are_equal(-500.00, cached.pendingBalance)
       -- Missing accounts get a negative marker so they are not re-fetched
-      assert.is_false(sess.balancesCache["DE89370400440532013000"])
+      assert.is_false(sess.balancesCache[OTHER_KEY])
     end)
 
     test("handles multiple accounts", function()
@@ -113,7 +117,7 @@ context("yaxi.result", function()
             balances = { { balanceType = "Booked", amount = "12458.31", currency = "EUR" } },
           },
           {
-            account = { iban = "DE89370400440532013000" },
+            account = { iban = OTHER_IBAN },
             balances = { { balanceType = "Available", amount = "5000.00", currency = "EUR" } },
           },
         },
@@ -122,10 +126,10 @@ context("yaxi.result", function()
       local sess = mockSession()
       sess.result = mockResult(token)
 
-      result.cacheBalances(sess, sess:resultData())
+      result.cacheBalances(sess, BALANCE_REFS, sess:resultData())
 
-      assert.are_equal(12458.31, sess.balancesCache[DEMO_IBAN].balance)
-      assert.are_equal(5000.00, sess.balancesCache["DE89370400440532013000"].balance)
+      assert.are_equal(12458.31, sess.balancesCache[DEMO_KEY].balance)
+      assert.are_equal(5000.00, sess.balancesCache[OTHER_KEY].balance)
     end)
   end)
 
@@ -135,10 +139,10 @@ context("yaxi.result", function()
       local sess = mockSession()
       sess.result = mockResult(token)
 
-      result.cacheTransactions(sess, DEMO_IBAN, sess:resultData())
+      result.cacheTransactions(sess, DEMO_KEY, sess:resultData())
 
       assert.is_not_nil(sess.transactionsCache)
-      local cached = sess.transactionsCache[DEMO_IBAN]
+      local cached = sess.transactionsCache[DEMO_KEY]
       assert.are_equal(2, #cached)
 
       -- Salary (credit)
@@ -161,9 +165,9 @@ context("yaxi.result", function()
       local sess = mockSession()
       sess.result = mockResult(token)
 
-      result.cacheTransactions(sess, DEMO_IBAN, sess:resultData())
+      result.cacheTransactions(sess, DEMO_KEY, sess:resultData())
 
-      assert.are_equal(1, #sess.transactionsCache[DEMO_IBAN])
+      assert.are_equal(1, #sess.transactionsCache[DEMO_KEY])
     end)
   end)
 
@@ -171,16 +175,16 @@ context("yaxi.result", function()
     test("assembles balance, transactions, and paymentTypes", function()
       local sess = mockSession()
       sess.balancesCache = {
-        [DEMO_IBAN] = { balance = 12458.31, pendingBalance = 12000.00 },
+        [DEMO_KEY] = { balance = 12458.31, pendingBalance = 12000.00 },
       }
       sess.transactionsCache = {
-        [DEMO_IBAN] = {
+        [DEMO_KEY] = {
           { amount = 3656.58, bookingDate = 0 },
           { amount = -5.99, bookingDate = 0 },
         },
       }
 
-      local response = result.buildRefreshResponse(sess, DEMO_IBAN, { PaymentTypeTransfer })
+      local response = result.buildRefreshResponse(sess, DEMO_KEY, { PaymentTypeTransfer })
 
       assert.are_equal(12458.31, response.balance)
       assert.are_equal(12000.00, response.pendingBalance)
@@ -191,20 +195,20 @@ context("yaxi.result", function()
     test("errors when the bank delivered no balance", function()
       local sess = mockSession()
       sess.balancesCache = {}
-      sess.transactionsCache = { [DEMO_IBAN] = {} }
+      sess.transactionsCache = { [DEMO_KEY] = {} }
 
-      local ok, err = pcall(result.buildRefreshResponse, sess, DEMO_IBAN)
+      local ok, err = pcall(result.buildRefreshResponse, sess, DEMO_KEY)
 
       assert.is_false(ok)
-      assert.are_equal("The bank did not provide a balance for account " .. DEMO_IBAN .. ".", err)
+      assert.are_equal("The bank did not provide a balance for account " .. DEMO_KEY .. ".", err)
     end)
 
     test("defaults to empty transactions when no cache", function()
       local sess = mockSession()
-      sess.balancesCache = { [DEMO_IBAN] = { balance = 12458.31 } }
+      sess.balancesCache = { [DEMO_KEY] = { balance = 12458.31 } }
       sess.transactionsCache = nil
 
-      local response = result.buildRefreshResponse(sess, DEMO_IBAN)
+      local response = result.buildRefreshResponse(sess, DEMO_KEY)
 
       assert.are_same({}, response.transactions)
     end)

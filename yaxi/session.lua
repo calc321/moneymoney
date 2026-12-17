@@ -45,8 +45,11 @@ local YAXI_API_URL = "https://api.yaxi.tech"
 ---@field activeTicket string? YAXI ticket JWT for the current service call
 ---@field activeService YAXI.RoutexClient.Service? Current service name
 ---@field phase YAXI.MoneyMoney.Session.Phase? Multi-phase tracking for `RefreshAccount`
----@field balancesCache YAXI.MoneyMoney.Session.BalancesCache? Decoded balances keyed by IBAN
----@field transactionsCache YAXI.MoneyMoney.Session.TransactionsCache? Decoded transactions keyed by IBAN
+---@field existingAccounts MM.Account[]? Installed accounts observed during discovery
+---@field balanceReferences YAXI.RoutexClient.AccountReference[]? References in the active balance request
+---@field refreshKey string? Account reference key of the current refresh
+---@field balancesCache YAXI.MoneyMoney.Session.BalancesCache? Decoded balances keyed by account reference
+---@field transactionsCache YAXI.MoneyMoney.Session.TransactionsCache? Decoded transactions keyed by account reference
 ---@field sessionType MM.SessionType? MoneyMoney session type (e.g. `"refresh"`, `"new account"`)
 ---@field pendingVopWarning boolean? Set while a synthetic VoP warning is awaiting user confirmation in `SubmitPayment`
 local Session = {}

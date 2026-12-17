@@ -3,6 +3,8 @@
 
 -- YAXI Service Orchestrator — Issues tickets and calls `RoutexClient`
 
+local wise = require("yaxi.connections.wise")
+
 local log = (require("routex-client.logging") --[[@as lualogging]]).defaultLogger()
 
 local rc = require("routex-client")
@@ -213,12 +215,7 @@ function M.callAccounts(session)
     credentials = session.credentials,
     ticket = ticket,
     fields = util.values(AccountField),
-    filter = {
-      notEq = {
-        AccountField.Iban,
-        nil,
-      },
-    },
+    filter = session.connection.id ~= wise.id and { notEq = { AccountField.Iban, nil } } or nil,
     recurringConsents = true,
     session = session:routexSession(),
   })
@@ -240,23 +237,19 @@ end
 
 ---Call the `Transactions` service.
 ---@param session YAXI.MoneyMoney.Session
----@param iban string
----@param currency string?
+---@param account YAXI.RoutexClient.AccountReference
 ---@param since integer POSIX timestamp
 ---@return YAXI.RoutexClient.OBResponse
-function M.callTransactions(session, iban, currency, since)
+function M.callTransactions(session, account, since)
   -- Account and date range live in the ticket
   local ticket = session.ticketGenerator:transactions(MM.uuid(), {
-    account = {
-      iban = iban,
-      currency = currency,
-    },
+    account = account,
     range = {
       from = transactionMapping.timestampToDate(since),
     },
   })
   prepareCall(session, Service.Transactions, ticket)
-  log:debug("Calling transactions service for %s (since=%s)", iban, transactionMapping.timestampToDate(since))
+  log:debug("Calling transactions service (since=%s)", transactionMapping.timestampToDate(since))
 
   local options = accessOptions(session, ticket) --[[@as YAXI.RoutexClient.TransactionsOptions]]
   return checkBackgroundResponse(session, session.client:transactions(options))

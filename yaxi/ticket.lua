@@ -98,9 +98,7 @@ end
 ---@field from string Start date in `YYYY-MM-DD` format
 ---@field to string? End date in `YYYY-MM-DD` format
 
----@class YAXI.MoneyMoney.Ticket.Payload.Transactions.Account
----@field iban string IBAN
----@field currency string? ISO 4217 Alpha 3 currency code; should always be provided if known (needed to identify sub-accounts)
+---@alias YAXI.MoneyMoney.Ticket.Payload.Transactions.Account YAXI.RoutexClient.AccountReference
 
 ---Issue a ticket for the `Transactions` service.
 ---@param ticketId string UUIDv4 string representation
@@ -116,7 +114,7 @@ end
 --#region Issue StandingOrders ticket
 
 ---@class YAXI.MoneyMoney.Ticket.Payload.StandingOrders
----@field account YAXI.MoneyMoney.Ticket.Payload.Transactions.Account Account to gather standing orders for
+---@field account { iban: string, currency: string? } Account to gather standing orders for
 
 ---Issue a ticket for the `StandingOrders` service.
 ---@param ticketId string UUIDv4 string representation

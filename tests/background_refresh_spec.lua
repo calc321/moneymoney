@@ -117,7 +117,7 @@ context("Background refresh", function()
       local client, calls = recordingClient(fakeResponse(Result))
       local sess = mockSession({ interactive = true, connectionData = "blob", client = client })
 
-      service.callTransactions(sess, TEST_IBAN, "EUR", 0)
+      service.callTransactions(sess, { iban = TEST_IBAN, currency = "EUR" }, 0)
 
       assert.are_equal(sess.credentials, calls[1].credentials)
       assert.is_nil(calls[1].connectionData)
@@ -129,7 +129,7 @@ context("Background refresh", function()
       local sess = mockSession({ interactive = false, connectionData = "blob", client = client })
 
       assert.are_equal(result, service.callBalances(sess, ACCOUNT_REFS))
-      assert.are_equal(result, service.callTransactions(sess, TEST_IBAN, "EUR", 0))
+      assert.are_equal(result, service.callTransactions(sess, { iban = TEST_IBAN, currency = "EUR" }, 0))
 
       for _, options in ipairs(calls) do
         assert.are_equal("blob", options.connectionData)
@@ -172,7 +172,7 @@ context("Background refresh", function()
       local client = recordingClient(AccessExceededError:new())
       local sess = mockSession({ interactive = false, connectionData = "blob", client = client })
 
-      local ok, err = pcall(service.callTransactions, sess, TEST_IBAN, "EUR", 0)
+      local ok, err = pcall(service.callTransactions, sess, { iban = TEST_IBAN, currency = "EUR" }, 0)
 
       assert.is_false(ok)
       assert.are_equal("AccessExceededError", errName(err))

@@ -14,6 +14,7 @@ local StorageKey = enum.StorageKey
 
 local LAST_REFRESH_MAX_AGE_DAYS = 89
 local TEST_IBAN = "DE02120300000000202051"
+local TEST_KEY = "iban:EUR:" .. TEST_IBAN
 
 local extension = require("yaxi.extension")
 extension.setup({ apiKeyId = "test", apiKeySecret = "dGVzdA==" })
@@ -29,7 +30,7 @@ local function mockSession(sessionType)
     paymentTypes = { PaymentTypeTransfer },
   }
   sess.credentials = { connectionId = "mock" }
-  sess.balancesCache = { [TEST_IBAN] = { balance = 42 } }
+  sess.balancesCache = { [TEST_KEY] = { balance = 42 } }
   sess.transactionsCache = nil
   sess.result = nil
   return sess
@@ -55,7 +56,7 @@ local function initWithMockSession(sessionType)
     injected = mockSession(sessionType)
     injected.connection = conn
     injected.connection.paymentTypes = injected.connection.paymentTypes or {}
-    injected.balancesCache = { [TEST_IBAN] = { balance = 42 } }
+    injected.balancesCache = { [TEST_KEY] = { balance = 42 } }
     return injected
   end
   InitializeSession2(ProtocolWebBanking, "YAXI Demo", 1, { "", "" }, true, {}, sessionType)
@@ -75,7 +76,7 @@ local function stubServiceCalls()
 
   local captured = {} ---@type integer[]
 
-  service.callTransactions = function(_sess, _iban, _currency, since)
+  service.callTransactions = function(_sess, _reference, since)
     table.insert(captured, since)
     -- Simulate a completed Result so the caching path runs
     ---@diagnostic disable-next-line: missing-fields
@@ -89,7 +90,7 @@ local function stubServiceCalls()
     return nil
   end
   resultMod.cacheTransactions = function(_sess, _iban, _transactions) end
-  resultMod.buildRefreshResponse = function(_sess, _iban)
+  resultMod.buildRefreshResponse = function(_sess, _key)
     return { balance = 42, transactions = {} }
   end
 
@@ -124,7 +125,7 @@ context("last-refresh max-age clamping", function()
 
   test("persists last refresh timestamp on success", function()
     resetState()
-    initWithMockSession("refresh")
+    local sess = initWithMockSession("refresh")
     local finish = stubServiceCalls()
 
     local before = os.time()
@@ -135,10 +136,10 @@ context("last-refresh max-age clamping", function()
     finish()
 
     ---@type table<string, integer>?
-    local lastRefreshByIban = LocalStorage[StorageKey.LastRefresh]
-    assert.is_table(lastRefreshByIban)
-    ---@cast lastRefreshByIban table<string, integer>
-    local ts = lastRefreshByIban[TEST_IBAN]
+    local lastRefreshByKey = LocalStorage[StorageKey.LastRefresh]
+    assert.is_table(lastRefreshByKey)
+    ---@cast lastRefreshByKey table<string, integer>
+    local ts = lastRefreshByKey[sess.connection.id .. ":" .. TEST_KEY]
     assert.is_number(ts)
     assert.is_true(ts >= before and ts <= after)
   end)
@@ -146,6 +147,7 @@ context("last-refresh max-age clamping", function()
   test("clamps since when older than lastRefresh - maxAge", function()
     resetState()
     LocalStorage[StorageKey.LastRefresh] = { [TEST_IBAN] = os.time() }
+    LocalStorage[StorageKey.Accounts] = { { iban = TEST_IBAN, currency = "EUR" } }
 
     initWithMockSession("refresh")
     local finish = stubServiceCalls()
@@ -178,6 +180,7 @@ context("last-refresh max-age clamping", function()
   test("does not clamp for new-account sessions", function()
     resetState()
     LocalStorage[StorageKey.LastRefresh] = { [TEST_IBAN] = os.time() }
+    LocalStorage[StorageKey.Accounts] = { { iban = TEST_IBAN, currency = "EUR" } }
 
     initWithMockSession("new account")
     local finish = stubServiceCalls()
@@ -194,6 +197,7 @@ context("last-refresh max-age clamping", function()
   test("does not clamp when since is within maxAge of lastRefresh", function()
     resetState()
     LocalStorage[StorageKey.LastRefresh] = { [TEST_IBAN] = os.time() }
+    LocalStorage[StorageKey.Accounts] = { { iban = TEST_IBAN, currency = "EUR" } }
 
     initWithMockSession("refresh")
     local finish = stubServiceCalls()

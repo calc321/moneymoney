@@ -61,6 +61,10 @@ MoneyMoney only runs signed extensions by default. Since this is an actively dev
 
 The extension runs inside MoneyMoney's sandbox with no direct filesystem or network access.
 
+### Upgrading from an experimental Wise build
+
+In MoneyMoney, choose **Look for New Accounts** for your existing **YAXI Wise** connection once after installing the new extension. Then refresh the existing accounts. Leave those accounts in place to keep their transaction history.
+
 ## Disclaimer & License
 
 This extension is provided as-is and is not affiliated with or endorsed by MoneyMoney.
