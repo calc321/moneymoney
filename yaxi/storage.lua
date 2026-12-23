@@ -7,34 +7,21 @@ local StorageKey = require("yaxi.enum").StorageKey
 
 local M = {}
 
----Released IBAN and currency pairs, a subset of the account row fields.
----@return YAXI.RoutexClient.Result.Account[]?
+---@return YAXI.RoutexClient.AccountReference[]?
 function M.getAccounts()
   return LocalStorage[StorageKey.Accounts]
 end
 
----YAXI account data by IBAN.
----@return table<string, YAXI.RoutexClient.Result.Account>
+---Discovery data by qualified reference (or IBAN in released versions).
+---@alias YAXI.MoneyMoney.AccountData table<string, YAXI.RoutexClient.Result.Account|false>
+---@return YAXI.MoneyMoney.AccountData
 function M.getAccountsData()
   return LocalStorage[StorageKey.AccountsData] or {}
 end
 
----Provider rows and withheld references for one YAXI connection.
----@param connectionId string
----@return YAXI.RoutexClient.Result.Account[]?, table<string, boolean>?
-function M.getAccountRows(connectionId)
-  local data = LocalStorage[StorageKey.AccountsData .. ":" .. connectionId]
-  if data then
-    return data.providerAccounts, data.unavailable
-  end
-end
-
----@param connectionId string
----@param rows YAXI.RoutexClient.Result.Account[]
----@param unavailable table<string, boolean>
-function M.setAccountRows(connectionId, rows, unavailable)
-  local data = LocalStorage --[[@as table<string, any>]]
-  data[StorageKey.AccountsData .. ":" .. connectionId] = { providerAccounts = rows, unavailable = unavailable }
+---@param accounts YAXI.MoneyMoney.AccountData
+function M.setAccountsData(accounts)
+  LocalStorage[StorageKey.AccountsData] = accounts
 end
 
 ---Discovered TAN method `hbciMethod` codes by connection ID.
@@ -59,15 +46,15 @@ function M.setUsage(usage)
   LocalStorage[StorageKey.Usage] = usage
 end
 
----Last refresh timestamps by connection and account reference. Releases used bare IBANs.
+---Last refresh timestamps by IBAN.
 ---@return table<string, integer>
 function M.getLastRefresh()
   return LocalStorage[StorageKey.LastRefresh] or {}
 end
 
----@param timestamps table<string, integer>
-function M.setLastRefresh(timestamps)
-  LocalStorage[StorageKey.LastRefresh] = timestamps
+---@param byIban table<string, integer>
+function M.setLastRefresh(byIban)
+  LocalStorage[StorageKey.LastRefresh] = byIban
 end
 
 ---@param connectionId string

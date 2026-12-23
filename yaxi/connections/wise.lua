@@ -7,11 +7,4 @@ return {
   url = "https://wise.com",
   paymentTypes = {},
   standingOrders = false,
-  mapAccount = function(self, row)
-    local account = require("yaxi.mapping.account").mapAccount(row, self)
-    if not account.accountNumber or not account.accountNumber:find("%S") then
-      account.accountNumber = account.iban
-    end
-    return account
-  end,
 }

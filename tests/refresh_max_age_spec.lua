@@ -76,7 +76,7 @@ local function stubServiceCalls()
 
   local captured = {} ---@type integer[]
 
-  service.callTransactions = function(_sess, _reference, since)
+  service.callTransactions = function(_sess, _ref, since)
     table.insert(captured, since)
     -- Simulate a completed Result so the caching path runs
     ---@diagnostic disable-next-line: missing-fields
@@ -90,7 +90,7 @@ local function stubServiceCalls()
     return nil
   end
   resultMod.cacheTransactions = function(_sess, _iban, _transactions) end
-  resultMod.buildRefreshResponse = function(_sess, _key)
+  resultMod.buildRefreshResponse = function(_sess, _iban)
     return { balance = 42, transactions = {} }
   end
 
@@ -125,7 +125,7 @@ context("last-refresh max-age clamping", function()
 
   test("persists last refresh timestamp on success", function()
     resetState()
-    local sess = initWithMockSession("refresh")
+    initWithMockSession("refresh")
     local finish = stubServiceCalls()
 
     local before = os.time()
@@ -136,18 +136,18 @@ context("last-refresh max-age clamping", function()
     finish()
 
     ---@type table<string, integer>?
-    local lastRefreshByKey = LocalStorage[StorageKey.LastRefresh]
-    assert.is_table(lastRefreshByKey)
-    ---@cast lastRefreshByKey table<string, integer>
-    local ts = lastRefreshByKey[sess.connection.id .. ":" .. TEST_KEY]
+    local lastRefreshByIban = LocalStorage[StorageKey.LastRefresh]
+    assert.is_table(lastRefreshByIban)
+    ---@cast lastRefreshByIban table<string, integer>
+    local ts = lastRefreshByIban[TEST_KEY]
     assert.is_number(ts)
     assert.is_true(ts >= before and ts <= after)
   end)
 
   test("clamps since when older than lastRefresh - maxAge", function()
     resetState()
-    LocalStorage[StorageKey.LastRefresh] = { [TEST_IBAN] = os.time() }
     LocalStorage[StorageKey.Accounts] = { { iban = TEST_IBAN, currency = "EUR" } }
+    LocalStorage[StorageKey.LastRefresh] = { [TEST_IBAN] = os.time() }
 
     initWithMockSession("refresh")
     local finish = stubServiceCalls()
@@ -161,6 +161,21 @@ context("last-refresh max-age clamping", function()
     local expectedMin = os.time() - LAST_REFRESH_MAX_AGE_DAYS * 86400 - 5
     local expectedMax = os.time() - LAST_REFRESH_MAX_AGE_DAYS * 86400 + 5
     assert.is_true(captured[1] >= expectedMin and captured[1] <= expectedMax)
+  end)
+
+  test("does not inherit an IBAN timestamp shared by multiple currencies", function()
+    resetState()
+    LocalStorage[StorageKey.LastRefresh] = { [TEST_IBAN] = os.time() }
+    LocalStorage[StorageKey.Accounts] = {
+      { iban = TEST_IBAN, currency = "CHF" },
+      { iban = TEST_IBAN, currency = "EUR" },
+    }
+    initWithMockSession("refresh")
+    local finish = stubServiceCalls()
+
+    RefreshAccount(REFRESH_ACCOUNT_PARAM, 0, nil, 1, {})
+
+    assert.are_same({ 0 }, finish())
   end)
 
   test("does not clamp on first-ever refresh (no stored timestamp)", function()
@@ -179,8 +194,8 @@ context("last-refresh max-age clamping", function()
 
   test("does not clamp for new-account sessions", function()
     resetState()
-    LocalStorage[StorageKey.LastRefresh] = { [TEST_IBAN] = os.time() }
     LocalStorage[StorageKey.Accounts] = { { iban = TEST_IBAN, currency = "EUR" } }
+    LocalStorage[StorageKey.LastRefresh] = { [TEST_IBAN] = os.time() }
 
     initWithMockSession("new account")
     local finish = stubServiceCalls()
@@ -196,8 +211,8 @@ context("last-refresh max-age clamping", function()
 
   test("does not clamp when since is within maxAge of lastRefresh", function()
     resetState()
-    LocalStorage[StorageKey.LastRefresh] = { [TEST_IBAN] = os.time() }
     LocalStorage[StorageKey.Accounts] = { { iban = TEST_IBAN, currency = "EUR" } }
+    LocalStorage[StorageKey.LastRefresh] = { [TEST_IBAN] = os.time() }
 
     initWithMockSession("refresh")
     local finish = stubServiceCalls()

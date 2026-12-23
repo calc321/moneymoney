@@ -27,43 +27,34 @@ function M.decodeResultData(resultJWT, apiKeySecret)
   return payload.data.data
 end
 
----Match balances to requested references. The outer reference may omit the
----currency and carry several currencies in the balance entries.
+---Cache only balances attributable to the requested reference.
 ---@param sess YAXI.MoneyMoney.Session
----@param references YAXI.RoutexClient.AccountReference[]
+---@param ref YAXI.RoutexClient.AccountReference
 ---@param balancesData YAXI.RoutexClient.Result.Balances?
-function M.cacheBalances(sess, references, balancesData)
-  assert(balancesData, "No balances data")
+function M.cacheBalances(sess, ref, balancesData)
+  local key = accountMapping.referenceKey(ref)
   sess.balancesCache = sess.balancesCache or {}
-  for _, reference in ipairs(references) do
-    local entries, currency, ambiguous = {}, reference.currency, false
-    for _, payload in ipairs(balancesData.balances or {}) do
-      local account = payload.account
-      if
-        account
-        and (
-          reference.iban and account.iban and account.iban:gsub("%s+", ""):upper() == reference.iban
-          or reference.number and account.number == reference.number
-        )
-      then
-        for _, entry in ipairs(payload.balances or {}) do
-          if
-            (not account.currency or account.currency == entry.currency)
-            and (not reference.currency or reference.currency == entry.currency)
-            and tonumber(entry.amount)
-            and (entry.balanceType == "Booked" or entry.balanceType == "Available" or entry.balanceType == "Expected")
-          then
-            ambiguous = ambiguous or (currency ~= nil and currency ~= entry.currency)
-            currency = entry.currency
-            entries[#entries + 1] = entry
-          end
+  sess.balancesCache[key] = false
+  ---@type YAXI.RoutexClient.Result.Balances.Payload.Entry[]?
+  local entries
+  for _, payload in ipairs(balancesData and balancesData.balances or {}) do
+    local account = payload.account
+    local returned = account
+      and accountMapping.reference(account.iban, account.number, account.currency or ref.currency)
+    if returned and accountMapping.referenceKey(returned) == key then
+      if entries then
+        return -- More than one payload claims the requested account.
+      end
+      entries = {}
+      for _, entry in ipairs(payload.balances or {}) do
+        if entry.currency == ref.currency then
+          entries[#entries + 1] = entry
         end
       end
     end
-    sess.balancesCache[accountMapping.referenceKey(reference)] = not ambiguous
-        and #entries > 0
-        and balanceMapping.pickBalance(entries)
-      or false
+  end
+  if entries and #entries > 0 then
+    sess.balancesCache[key] = balanceMapping.pickBalance(entries)
   end
 end
 

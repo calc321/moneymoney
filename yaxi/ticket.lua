@@ -90,15 +90,13 @@ end
 --#region Issue Transactions ticket
 
 ---@class YAXI.MoneyMoney.Ticket.Payload.Transactions
----@field account YAXI.MoneyMoney.Ticket.Payload.Transactions.Account Account to gather transactions for
+---@field account YAXI.RoutexClient.AccountReference Account to gather transactions for
 ---@field range YAXI.MoneyMoney.Ticket.Payload.Transactions.Range Date range to fetch
 ---@field webhook string? Webhook URL; if provided, the `Result` JWT is delivered to it instead of returned to the client
 
 ---@class YAXI.MoneyMoney.Ticket.Payload.Transactions.Range
 ---@field from string Start date in `YYYY-MM-DD` format
 ---@field to string? End date in `YYYY-MM-DD` format
-
----@alias YAXI.MoneyMoney.Ticket.Payload.Transactions.Account YAXI.RoutexClient.AccountReference
 
 ---Issue a ticket for the `Transactions` service.
 ---@param ticketId string UUIDv4 string representation
@@ -114,7 +112,7 @@ end
 --#region Issue StandingOrders ticket
 
 ---@class YAXI.MoneyMoney.Ticket.Payload.StandingOrders
----@field account { iban: string, currency: string? } Account to gather standing orders for
+---@field account YAXI.RoutexClient.AccountReference Account to gather standing orders for
 
 ---Issue a ticket for the `StandingOrders` service.
 ---@param ticketId string UUIDv4 string representation

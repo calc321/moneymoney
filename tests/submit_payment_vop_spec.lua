@@ -14,6 +14,8 @@ local VopMode = enum.VopMode
 local extension = require("yaxi.extension")
 extension.setup({ apiKeyId = "test", apiKeySecret = "dGVzdA==" })
 
+local DEBTOR = { iban = "DE02120300000000202051", currency = "EUR" }
+
 local PAYMENT = {
   type = PaymentTypeTransfer,
   name = "Max Mustermann",
@@ -76,7 +78,7 @@ context("SubmitPayment VoP warning gate", function()
     initWithMockPaymentSession(VopMode.None)
     local finish = stubAndRecordCallTransfer()
 
-    local res = SubmitPayment(1, {}, PAYMENT, nil, nil) --[[@as MM.PaymentResponse]]
+    local res = SubmitPayment(1, DEBTOR, PAYMENT, nil, nil) --[[@as MM.PaymentResponse]]
     local callTransferRan = finish()
 
     assert.is_false(callTransferRan)
@@ -88,15 +90,31 @@ context("SubmitPayment VoP warning gate", function()
     assert.is_truthy(res.vop:find("Verification of Payee"))
   end)
 
-  test("VopMode.None: step 2 (after warning) initiates the transfer", function()
+  test("VopMode.None: step 2 initiates the transfer without a debtor currency", function()
+    resetState()
+    initWithMockPaymentSession(VopMode.None)
+    local finish = stubAndRecordCallTransfer()
+    local debtor = { iban = DEBTOR.iban }
+
+    SubmitPayment(1, debtor, PAYMENT, nil, nil)
+    SubmitPayment(2, debtor, PAYMENT, nil, { "", "", true })
+
+    assert.is_true(finish())
+  end)
+
+  test("VopMode.None: requires an explicit debtor IBAN when starting after the warning", function()
     resetState()
     initWithMockPaymentSession(VopMode.None)
     local finish = stubAndRecordCallTransfer()
 
-    SubmitPayment(1, {}, PAYMENT, nil, nil)
-    SubmitPayment(2, {}, PAYMENT, nil, { "", "", true })
+    local pending = SubmitPayment(1, DEBTOR, PAYMENT, nil, nil) --[[@as MM.PaymentResponse]]
+    local rejected = SubmitPayment(2, { accountNumber = DEBTOR.iban }, PAYMENT, nil, { "", "", true })
 
-    assert.is_true(finish())
+    assert.is_truthy(pending.vop)
+    assert.is_string(rejected)
+    ---@cast rejected string
+    assert.matches("debtor IBAN", rejected)
+    assert.is_false(finish())
   end)
 
   test("VopMode.None with suppressVopWarning: step 1 initiates the transfer directly", function()
@@ -105,7 +123,7 @@ context("SubmitPayment VoP warning gate", function()
     initWithMockPaymentSession(VopMode.None)
     local finish = stubAndRecordCallTransfer()
 
-    SubmitPayment(1, {}, PAYMENT, nil, nil)
+    SubmitPayment(1, DEBTOR, PAYMENT, nil, nil)
 
     assert.is_true(finish())
     extension.setup({ apiKeyId = "test", apiKeySecret = "dGVzdA==" })
@@ -116,7 +134,7 @@ context("SubmitPayment VoP warning gate", function()
     initWithMockPaymentSession(VopMode.Decoupled)
     local finish = stubAndRecordCallTransfer()
 
-    SubmitPayment(1, {}, PAYMENT, nil, nil)
+    SubmitPayment(1, DEBTOR, PAYMENT, nil, nil)
 
     assert.is_true(finish())
   end)

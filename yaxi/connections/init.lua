@@ -257,7 +257,7 @@ local BANKS = {
   -- require("yaxi.connections.kontist"),
   require("yaxi.connections.postbank"),
   require("yaxi.connections.n26"),
-  (require("yaxi.connections.wise")),
+  require("yaxi.connections.wise"),
 }
 
 -- Registry population

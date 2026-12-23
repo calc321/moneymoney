@@ -3,8 +3,6 @@
 
 -- YAXI Service Orchestrator — Issues tickets and calls `RoutexClient`
 
-local wise = require("yaxi.connections.wise")
-
 local log = (require("routex-client.logging") --[[@as lualogging]]).defaultLogger()
 
 local rc = require("routex-client")
@@ -215,7 +213,6 @@ function M.callAccounts(session)
     credentials = session.credentials,
     ticket = ticket,
     fields = util.values(AccountField),
-    filter = session.connection.id ~= wise.id and { notEq = { AccountField.Iban, nil } } or nil,
     recurringConsents = true,
     session = session:routexSession(),
   })
@@ -237,19 +234,23 @@ end
 
 ---Call the `Transactions` service.
 ---@param session YAXI.MoneyMoney.Session
----@param account YAXI.RoutexClient.AccountReference
+---@param ref YAXI.RoutexClient.AccountReference
 ---@param since integer POSIX timestamp
 ---@return YAXI.RoutexClient.OBResponse
-function M.callTransactions(session, account, since)
+function M.callTransactions(session, ref, since)
   -- Account and date range live in the ticket
   local ticket = session.ticketGenerator:transactions(MM.uuid(), {
-    account = account,
+    account = ref,
     range = {
       from = transactionMapping.timestampToDate(since),
     },
   })
   prepareCall(session, Service.Transactions, ticket)
-  log:debug("Calling transactions service (since=%s)", transactionMapping.timestampToDate(since))
+  log:debug(
+    "Calling transactions service for %s (since=%s)",
+    ref.iban or ref.number,
+    transactionMapping.timestampToDate(since)
+  )
 
   local options = accessOptions(session, ticket) --[[@as YAXI.RoutexClient.TransactionsOptions]]
   return checkBackgroundResponse(session, session.client:transactions(options))
@@ -289,11 +290,11 @@ end
 
 ---Call the `Transfer` service.
 ---@param session YAXI.MoneyMoney.Session
----@param account MM.Account Debtor account
+---@param debtor YAXI.RoutexClient.DebtorAccountReferencePlain Debtor IBAN and currency
 ---@param payment MM.Payment
 ---@param mmPaymentType MM.PaymentTypeConst
 ---@return YAXI.RoutexClient.OBResponse
-function M.callTransfer(session, account, payment, mmPaymentType)
+function M.callTransfer(session, debtor, payment, mmPaymentType)
   local ticket = session.ticketGenerator:transfer(MM.uuid())
   prepareCall(session, Service.Transfer, ticket)
 
@@ -329,10 +330,7 @@ function M.callTransfer(session, account, payment, mmPaymentType)
     credentials = session.credentials,
     ticket = ticket,
     product = product,
-    debtorAccount = {
-      iban = account.iban or account.accountNumber or error("Debtor account missing IBAN"),
-      currency = account.currency,
-    },
+    debtorAccount = debtor,
     details = { details },
     requestedExecutionDate = requestedExecutionDate,
     recurringConsents = true,

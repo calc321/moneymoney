@@ -54,7 +54,7 @@ local function stubAndCapture()
   local origBuildRefresh = resultMod.buildRefreshResponse
 
   local captured
-  service.callTransactions = function(_sess, _reference, _since)
+  service.callTransactions = function(_sess, _ref, _since)
     ---@diagnostic disable-next-line: missing-fields
     local mockResult = { jwt = "mock" } --[[@as YAXI.RoutexClient.Result]]
     _sess.result = mockResult
@@ -66,7 +66,7 @@ local function stubAndCapture()
     return nil
   end
   resultMod.cacheTransactions = function() end
-  resultMod.buildRefreshResponse = function(_sess, _key, paymentTypes)
+  resultMod.buildRefreshResponse = function(_sess, _iban, paymentTypes)
     captured = paymentTypes
     return { balance = 0, transactions = {}, paymentTypes = paymentTypes }
   end
@@ -97,7 +97,7 @@ context("RefreshAccount paymentTypes derivation", function()
     resetState()
     initWithMockSession()
     LocalStorage[StorageKey.AccountsData] = {
-      [TEST_IBAN] = { capabilities = { "SinglePayment", "Balances" } },
+      [TEST_IBAN] = { iban = TEST_IBAN, currency = "EUR", capabilities = { "SinglePayment", "Balances" } },
     }
     local finish = stubAndCapture()
 
@@ -113,7 +113,7 @@ context("RefreshAccount paymentTypes derivation", function()
     resetState()
     initWithMockSession()
     LocalStorage[StorageKey.AccountsData] = {
-      [TEST_IBAN] = { capabilities = { "Balances", "Transactions" } },
+      [TEST_IBAN] = { iban = TEST_IBAN, currency = "EUR", capabilities = { "Balances", "Transactions" } },
     }
     local finish = stubAndCapture()
 
