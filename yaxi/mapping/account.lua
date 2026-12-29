@@ -78,13 +78,15 @@ end
 ---@param currency string?
 ---@return YAXI.RoutexClient.AccountReference?
 function M.reference(iban, number, currency)
-  if type(currency) ~= "string" or not currency:match("^[A-Z][A-Z][A-Z]$") then
+  if currency == "" then
+    currency = nil
+  elseif currency ~= nil and (type(currency) ~= "string" or not currency:match("^[A-Z][A-Z][A-Z]$")) then
     return nil
   end
   if type(iban) == "string" and iban:find("%S") then
     return { iban = iban:gsub("%s+", ""):upper(), currency = currency }
   end
-  if type(number) == "string" and number:find("%S") then
+  if currency and type(number) == "string" and number:find("%S") then
     return { number = number, currency = currency }
   end
 end

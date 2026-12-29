@@ -80,7 +80,7 @@ context("yaxi.result", function()
     local ref = { iban = DEMO_IBAN, currency = "EUR" }
     local key = "iban:EUR:" .. DEMO_IBAN
 
-    test("selects balances only after matching the account and entry currencies", function()
+    test("selects and ranks entries in the requested currency", function()
       local sess = mockSession()
       sess.result = mockResult(encodeResultJWT({
         balances = {
@@ -91,10 +91,6 @@ context("yaxi.result", function()
               { balanceType = "Booked", amount = "12500.00", currency = "EUR" },
               { balanceType = "Available", amount = "12000.00", currency = "EUR" },
             },
-          },
-          {
-            account = { iban = DEMO_IBAN, currency = "CHF" },
-            balances = { { balanceType = "Booked", amount = "900.00", currency = "CHF" } },
           },
         },
       }))
@@ -112,6 +108,20 @@ context("yaxi.result", function()
           },
         },
         missingAccounts = { ref },
+      })
+      assert.are_same({ [key] = false }, sess.balancesCache)
+    end)
+
+    test("rejects a single result with no balance in the requested currency", function()
+      local sess = mockSession()
+      result.cacheBalances(sess, ref, {
+        balances = {
+          {
+            account = ref,
+            balances = { { balanceType = "Booked", amount = "900.00", currency = "CHF" } },
+          },
+        },
+        missingAccounts = {},
       })
       assert.are_same({ [key] = false }, sess.balancesCache)
     end)
@@ -178,7 +188,7 @@ context("yaxi.result", function()
         },
       }
 
-      local response = result.buildRefreshResponse(sess, DEMO_IBAN, { PaymentTypeTransfer })
+      local response = result.buildRefreshResponse(sess, DEMO_IBAN, { PaymentTypeTransfer }, DEMO_IBAN)
 
       assert.are_equal(12458.31, response.balance)
       assert.are_equal(12000.00, response.pendingBalance)
@@ -191,7 +201,7 @@ context("yaxi.result", function()
       sess.balancesCache = {}
       sess.transactionsCache = { [DEMO_IBAN] = {} }
 
-      local ok, err = pcall(result.buildRefreshResponse, sess, DEMO_IBAN)
+      local ok, err = pcall(result.buildRefreshResponse, sess, "iban:EUR:" .. DEMO_IBAN, nil, DEMO_IBAN)
 
       assert.is_false(ok)
       assert.are_equal("The bank did not provide a balance for account " .. DEMO_IBAN .. ".", err)

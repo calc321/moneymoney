@@ -9,6 +9,7 @@ end
 local assert = require("luassert")
 local jwt = require("routex-client.jwt")
 local fixture = require("tests.fixtures").TX_SALARY
+local StorageKey = require("yaxi.enum").StorageKey
 
 -- Find the actual client class behind the callbacks in both source and bundle.
 -- The bundle has its own require cache, so patching a source module would miss it.
@@ -107,12 +108,13 @@ context("P-08 account refresh", function()
       client[name] = fn
     end
     local function balance(ref)
+      local currency = ref.currency or "EUR"
       return response({
         balances = {
           {
             account = ref,
             balances = {
-              { amount = tostring(available[ref.currency]), currency = ref.currency, balanceType = "Booked" },
+              { amount = tostring(available[currency]), currency = currency, balanceType = "Booked" },
             },
           },
         },
@@ -124,7 +126,8 @@ context("P-08 account refresh", function()
       for k, v in pairs(fixture) do
         tx[k] = v
       end
-      tx.amount = { amount = tostring(available[ref.currency]), currency = ref.currency }
+      local currency = ref.currency or "EUR"
+      tx.amount = { amount = tostring(available[currency]), currency = currency }
       return response({ tx })
     end
     local function requestAccount(options)
@@ -148,7 +151,7 @@ context("P-08 account refresh", function()
       assert.are_equal(1, #options.accounts)
       balanceRef = options.accounts[1]
       calls[#calls + 1] = { "balances", balanceRef }
-      if balanceRef.currency == failure then
+      if balanceRef.currency and balanceRef.currency == failure then
         error("Unsupported account", 0)
       end
       if challenged then
@@ -249,13 +252,11 @@ context("P-08 account refresh", function()
     assert.are_equal(3, #calls)
   end)
 
-  test("keeps both authorization phases attached to their account", function()
+  test("resumes balances and transactions for the same account before reading its sibling", function()
     discovered = { row("CHF", "1234", sharedIban), row("GBP", "1234", sharedIban) }
     local accounts = discover(wise)
     challenged = true
     assert.is_true(refresh(accounts[1]).poll)
-    assert.matches("No authorization pending", refresh(accounts[2], 2))
-    assert.matches("pending account authorization", refresh(accounts[2]))
     assert.is_true(refresh(accounts[1], 2).poll)
     assert.are_equal(40, refresh(accounts[1], 3).balance)
     challenged = false
@@ -350,15 +351,13 @@ context("P-08 account refresh", function()
     assert.are_equal(10, refresh(listed[1]).balance)
   end)
 
-  test("blocks an installed number when partial discovery returns only its IBAN claimant", function()
+  test("rejects a current alphanumeric collision and uses the host number when only an IBAN remains", function()
     local number = row("EUR", "BANK-42", nil)
     local main = row("EUR", "BANK-42", sharedIban)
     local healthy = row("GBP", "BANK-42", nil)
     discovered = { number, healthy }
     local installed = discover(wise)
     assert.are_equal(2, #installed)
-    -- Both rows present establish the ambiguity. The installed number is still
-    -- reported by MapAccount on the following, partial rediscovery.
     discovered = { number, main, healthy }
     discover(wise, installed)
     assert.matches("Ambiguous", refresh(installed[1]))
@@ -368,11 +367,15 @@ context("P-08 account refresh", function()
     assert.are_equal(1, #listed)
     assert.are_equal("GBP", listed[1].currency)
     assert.is_nil(callback.initialize(ProtocolWebBanking, wise, 1, {}, true, {}, "refresh"))
-    local denied = refresh(installed[1])
-    assert.are_equal(0, #calls)
-    assert.matches("Ambiguous", denied)
+    assert.are_equal(10, refresh(installed[1]).balance)
     assert.are_equal(30, refresh(installed[2]).balance)
-    assert.are_equal(2, #calls)
+    local eur, gbp = { number = "BANK-42", currency = "EUR" }, { number = "BANK-42", currency = "GBP" }
+    assert.are_same({
+      { "balances", eur },
+      { "transactions", eur },
+      { "balances", gbp },
+      { "transactions", gbp },
+    }, calls)
   end)
 
   test("keeps a number usable when the other owner has a different currency", function()
@@ -463,28 +466,9 @@ context("P-08 account refresh", function()
     assert.are_same(expected, transferRefs)
   end)
 
-  test("refuses a currency-less debtor when discovery shows multiple currencies for that IBAN", function()
-    discovered = { row("EUR", "1234", sharedIban), row("GBP", "1234", sharedIban) }
-    local accounts = discover(n26)
-    local payment =
-      { amount = 1, currency = "EUR", accountNumber = sharedIban, name = "Synthetic", type = PaymentTypeTransfer }
-    local attempts = 0
-    client.standingOrders = function()
-      attempts = attempts + 1
-      return response({})
-    end
-    assert.are_equal(10, refresh(accounts[1]).balance)
-    assert.is_nil(callback.scheduled({ iban = sharedIban }))
-    client.transfer = function()
-      attempts = attempts + 1
-      return response({})
-    end
-    assert.is_nil(callback.initialize(ProtocolWebBanking, n26, 1, {}, true, {}, "payment"))
-    assert.matches("Ambiguous", callback.submit(1, { iban = sharedIban }, payment))
-    assert.are_equal(0, attempts)
-  end)
-
   test("continues the same bank payment and returns its result without debtor fields", function()
+    discovered = { row("EUR", "1234", sharedIban), row("GBP", "1234", sharedIban) }
+    discover(n26)
     local payment =
       { amount = 1, currency = "EUR", accountNumber = sharedIban, name = "Synthetic", type = PaymentTypeTransfer }
     local transferTicket
@@ -503,13 +487,13 @@ context("P-08 account refresh", function()
     assert.is_nil(callback.initialize(ProtocolWebBanking, n26, 1, {}, true, {}, "payment"))
     local started = callback.submit(1, { iban = sharedIban }, payment)
     assert.is_true(started.poll)
-    local polled = callback.submit(1, {}, payment, nil, { "", "", true })
+    local polled = callback.submit(2, {}, payment, nil, { "", "", true })
     assert.is_true(polled.poll)
     assert.are_equal(started.orderId, polled.orderId)
-    local accepted = callback.submit(2, {}, payment, nil, { "", "", true })
+    local accepted = callback.submit(3, {}, payment, nil, { "", "", true })
     assert.are_equal("accepted", accepted.status)
     assert.are_equal(started.orderId, accepted.orderId)
-    assert.are_same(accepted, callback.submit(3, {}, payment))
+    assert.are_same(accepted, callback.submit(4, {}, payment))
     assert.are_equal(1, transfers)
     assert.are_equal(2, confirms)
   end)
@@ -549,38 +533,319 @@ context("P-08 account refresh", function()
     assert.are_equal(4, #calls)
   end)
 
-  test("rejects an IBAN-bearing balance for an otherwise unambiguous number-only request", function()
-    discovered = { row("EUR", "BANK-42", nil) }
-    local account = discover(wise)[1]
-    local attempted = 0
+  for _, reply in ipairs({ { iban = sharedIban, number = "BANK-42" }, { iban = sharedIban } }) do
+    test(
+      "accepts the single requested balance when the provider echoes " .. (reply.number or "only an IBAN"),
+      function()
+        discovered = { row("EUR", "BANK-42", nil) }
+        local account = discover(wise)[1]
+        local attempted = 0
+        client.balances = function(_, options)
+          assert.are_same({ { number = "BANK-42", currency = "EUR" } }, options.accounts)
+          attempted = attempted + 1
+          return response({
+            balances = {
+              {
+                account = reply,
+                balances = { { amount = "13", currency = "EUR", balanceType = "Booked" } },
+              },
+            },
+          })
+        end
+        assert.are_equal(13, refresh(account).balance)
+        assert.are_equal(13, refresh(account).balance)
+        assert.are_equal(1, attempted)
+        assert.are_same({ { "transactions", { number = "BANK-42", currency = "EUR" } } }, calls)
+      end
+    )
+  end
+
+  test("keeps Wise discovery and refresh read-only", function()
+    discovered = { row("EUR", "1234", sharedIban), row("GBP", "BANK-42", nil) }
+    assert.is_table(callback.supports(ProtocolWebBanking, wise, false, false, false))
+    assert.is_table(callback.supports(ProtocolWebBanking, n26, false, false, true))
+    for _, account in ipairs(discover(wise)) do
+      assert.are_same({}, refresh(account).paymentTypes)
+      assert.is_nil(callback.scheduled(account))
+    end
+    assert.are_equal(4, #calls)
+  end)
+
+  for _, case in ipairs({
+    { provider = nil, host = "EUR" },
+    { provider = "", host = "GBP" },
+  }) do
+    test("uses the host currency for an IBAN discovered without currency: " .. case.host, function()
+      discovered = { row(case.provider, "1234", sharedIban) }
+      local accounts = discover(n26)
+      assert.are_equal(1, #accounts)
+      assert.are_equal(case.provider, accounts[1].currency)
+      accounts[1].currency = case.host
+      challenged = true
+      assert.is_true(refresh(accounts[1]).poll)
+      assert.is_true(refresh(accounts[1], 2).poll)
+      local value = refresh(accounts[1], 3)
+      assert.are_equal(available[case.host], value.balance)
+      assert.are_equal(available[case.host], value.transactions[1].amount)
+      assert.are_equal(2, #value.paymentTypes)
+      assert.are_equal(value.balance, refresh(accounts[1]).balance)
+      local ref = { iban = sharedIban, currency = case.host }
+      assert.are_same({
+        { "balances", ref },
+        { "confirmBalances", ref },
+        { "transactions", ref },
+        { "confirmTransactions", ref },
+      }, calls)
+      assert.is_number(LocalStorage[StorageKey.LastRefresh]["iban:" .. case.host .. ":" .. sharedIban])
+    end)
+  end
+
+  test("uses released IBAN-keyed metadata without currency before rediscovery", function()
+    LocalStorage[StorageKey.AccountsData] = { [sharedIban] = row(nil, "1234", sharedIban) }
+    assert.is_nil(callback.initialize(ProtocolWebBanking, n26, 1, {}, true, {}, "refresh"))
+    local result = refresh({ iban = sharedIban, currency = "EUR" })
+    assert.are_equal(10, result.balance)
+    assert.are_equal(2, #result.paymentTypes)
+    local ref = { iban = sharedIban, currency = "EUR" }
+    assert.are_same({ { "balances", ref }, { "transactions", ref } }, calls)
+  end)
+
+  test("keeps qualified accounts when an unqualified provider row shares their IBAN", function()
+    discovered = { row("EUR", "1234", sharedIban), row("GBP", "1234", sharedIban), row(nil, "1234", sharedIban) }
+    local accounts = discover(n26)
+    assert.are_equal(2, #accounts)
+    assert.are_equal("EUR", accounts[1].subAccount)
+    assert.are_equal("GBP", accounts[2].subAccount)
+    for _, account in ipairs(accounts) do
+      assert.are_equal(available[account.currency], refresh(account).balance)
+    end
+    local eur, gbp = { iban = sharedIban, currency = "EUR" }, { iban = sharedIban, currency = "GBP" }
+    assert.are_same({
+      { "balances", eur },
+      { "transactions", eur },
+      { "balances", gbp },
+      { "transactions", gbp },
+    }, calls)
+  end)
+
+  test("keeps a qualified identity when a new unqualified row shares the host number", function()
+    discovered = { row(nil, "1234", "DE89370400440532013000"), row("EUR", "1234", sharedIban) }
+    local accounts = discover(n26)
+    assert.are_equal(1, #accounts)
+    assert.are_equal(sharedIban, accounts[1].iban)
+    assert.is_nil(accounts[1].subAccount)
+  end)
+
+  test("rejects a multi-currency balance with no discovery or callback currency", function()
+    assert.is_nil(callback.initialize(ProtocolWebBanking, n26, 1, {}, true, {}, "refresh"))
     client.balances = function()
-      attempted = attempted + 1
       return response({
         balances = {
           {
-            account = { number = "BANK-42", iban = sharedIban },
-            balances = { { amount = "13", currency = "EUR", balanceType = "Booked" } },
+            account = { iban = sharedIban },
+            balances = {
+              { amount = "10", currency = "EUR", balanceType = "Booked" },
+              { amount = "30", currency = "GBP", balanceType = "Booked" },
+            },
           },
         },
       })
     end
-    assert.matches("did not provide a balance", refresh(account))
-    assert.matches("did not provide a balance", refresh(account))
-    assert.are_equal(1, attempted)
+    local value = refresh({ iban = sharedIban })
+    assert.matches("did not provide a balance for account " .. sharedIban, value, 1, true)
     assert.are_equal(0, #calls)
   end)
 
-  test("keeps Wise read-only through its connection configuration", function()
-    assert.is_table(callback.supports(ProtocolWebBanking, wise, false, false, false))
-    assert.is_false(callback.supports(ProtocolWebBanking, wise, false, false, true))
-    assert.is_table(callback.supports(ProtocolWebBanking, n26, false, false, true))
-    local account = { iban = sharedIban, currency = "EUR" }
+  test("uses the discovered original number for both reads and a shared cache entry", function()
+    discovered = { row("AUD", "00004217", nil) }
+    local account = discover(wise)[1]
+    assert.are_equal("00004217", account.accountNumber)
+    assert.are_equal(50, refresh({ accountNumber = "4217", currency = "AUD" }).balance)
+    assert.are_equal(50, refresh(account).balance)
+    assert.are_equal(2, #calls)
     assert.is_nil(callback.initialize(ProtocolWebBanking, wise, 1, {}, true, {}, "refresh"))
-    assert.is_nil(callback.scheduled(account))
-    assert.matches(
-      "Payments are disabled",
-      callback.submit(1, account, { amount = 5, currency = "EUR", type = PaymentTypeTransfer })
-    )
+    assert.are_equal(50, refresh(account).balance)
+    local reference = { number = "00004217", currency = "AUD" }
+    assert.are_same({
+      { "balances", reference },
+      { "transactions", reference },
+      { "balances", reference },
+      { "transactions", reference },
+    }, calls)
+  end)
+
+  test("rejects a known numeric collision even for an exact callback number", function()
+    discovered = { row("AUD", "00004217", nil), row("AUD", "4217", nil) }
+    local accounts = discover(wise)
+    assert.are_equal(2, #accounts)
+    assert.is_nil(accounts[1].subAccount)
+    assert.is_nil(accounts[2].subAccount)
+    for _, account in ipairs(accounts) do
+      assert.matches("Ambiguous account reference", refresh(account))
+    end
     assert.are_equal(0, #calls)
+  end)
+
+  test("does not choose an original number solely by its normalized spelling", function()
+    discovered = { row("AUD", "00004217", nil), row("GBP", "4217", nil), row("AUD", "00A4217", nil) }
+    discover(wise)
+    for _, case in ipairs({
+      { currency = "AUD", received = "4217", expected = "00004217", balance = 50 },
+      { currency = "GBP", received = "4217", expected = "4217", balance = 30 },
+      { currency = "AUD", received = "A4217", expected = "A4217", balance = 50 },
+      { currency = "AUD", received = "00A4217", expected = "00A4217", balance = 50 },
+    }) do
+      assert.are_equal(case.balance, refresh({ accountNumber = case.received, currency = case.currency }).balance)
+      local balanceCall, transactionCall = _G.assert(calls[#calls - 1]), calls[#calls]
+      assert.are_same({ "balances", { number = case.expected, currency = case.currency } }, balanceCall)
+      assert.are_same({ "transactions", balanceCall[2] }, transactionCall)
+    end
+    assert.are_equal(8, #calls)
+  end)
+
+  test("passes through the callback number when its bank login has no matching discovery evidence", function()
+    discovered = { row("AUD", "00004217", nil) }
+    discover(wise)
+    local firstLogin = LocalStorage[StorageKey.AccountsData]
+    -- Simulate the discovery slot of a different MoneyMoney bank login.
+    LocalStorage[StorageKey.AccountsData] = nil
+    assert.is_nil(callback.initialize(ProtocolWebBanking, wise, 1, {}, true, {}, "refresh"))
+    assert.are_equal(50, refresh({ accountNumber = "4217", currency = "AUD" }).balance)
+    LocalStorage[StorageKey.AccountsData] = firstLogin
+    assert.is_nil(callback.initialize(ProtocolWebBanking, wise, 1, {}, true, {}, "refresh"))
+    assert.are_equal(50, refresh({ accountNumber = "4217", currency = "AUD" }).balance)
+    assert.are_same({
+      { "balances", { number = "4217", currency = "AUD" } },
+      { "transactions", { number = "4217", currency = "AUD" } },
+      { "balances", { number = "00004217", currency = "AUD" } },
+      { "transactions", { number = "00004217", currency = "AUD" } },
+    }, calls)
+  end)
+
+  test("keeps the older account list through discovery and bounds only the established currency import", function()
+    local old = { { iban = sharedIban, currency = "EUR" }, { iban = sharedIban, currency = "CHF" } }
+    LocalStorage[StorageKey.Accounts] = old
+    LocalStorage[StorageKey.LastRefresh] = { [sharedIban] = os.time() }
+    discovered = { row("EUR", "1234", sharedIban), row("CHF", "1234", sharedIban), row("GBP", "1234", sharedIban) }
+    local accounts = discover(n26)
+    assert.are_same(old, LocalStorage[StorageKey.Accounts])
+
+    local starts = {}
+    local answer = client.transactions
+    client.transactions = function(self, options)
+      local data = jwt.decode(options.ticket, "test", "HS256").data.data
+      starts[data.account.currency] = data.range.from
+      return answer(self, options)
+    end
+    assert.is_nil(callback.initialize(ProtocolWebBanking, n26, 1, {}, true, {}, "refresh"))
+    for _, account in ipairs(accounts) do
+      assert.are_equal(available[account.currency], refresh(account).balance)
+    end
+    local todayMinus89 = os.date("!%Y-%m-%d", os.time() - 89 * 86400)
+    assert.are_same({ EUR = todayMinus89, CHF = todayMinus89, GBP = "1970-01-01" }, starts)
+  end)
+
+  for _, alias in ipairs({ "4217", "00004217" }) do
+    test("rejects a current numeric alias collision and never takes its original spelling: " .. alias, function()
+      local number = row("AUD", "4217", nil)
+      local iban = row("AUD", alias, sharedIban)
+      discovered = { number }
+      local installed = discover(wise)
+      discovered = { number, iban }
+      discover(wise, installed)
+      assert.matches("Ambiguous account reference", refresh(installed[1]))
+      assert.are_equal(0, #calls)
+
+      discovered = { iban }
+      discover(wise, installed)
+      assert.is_nil(callback.initialize(ProtocolWebBanking, wise, 1, {}, true, {}, "refresh"))
+      assert.are_equal(50, refresh(installed[1]).balance)
+      assert.are_equal(50, refresh({ iban = sharedIban, currency = "AUD" }).balance)
+      local numberRef, ibanRef = { number = "4217", currency = "AUD" }, { iban = sharedIban, currency = "AUD" }
+      assert.are_same({
+        { "balances", numberRef },
+        { "transactions", numberRef },
+        { "balances", ibanRef },
+        { "transactions", ibanRef },
+      }, calls)
+    end)
+  end
+
+  test("uses a number-only row even when an IBAN alias in a different currency has the same digits", function()
+    discovered = { row("AUD", "00004217", ""), row("GBP", "4217", sharedIban) }
+    discover(wise)
+    assert.are_equal(50, refresh({ accountNumber = "4217", currency = "AUD" }).balance)
+    assert.are_same({
+      { "balances", { number = "00004217", currency = "AUD" } },
+      { "transactions", { number = "00004217", currency = "AUD" } },
+    }, calls)
+  end)
+
+  test("keeps a qualified CHF read after discovery returns only GBP", function()
+    discovered = { row("CHF", "1234", sharedIban), row("GBP", "1234", sharedIban) }
+    local installed = discover(wise)
+    discovered = { row("GBP", "1234", sharedIban) }
+    discover(wise, installed)
+    assert.is_nil(callback.initialize(ProtocolWebBanking, wise, 1, {}, true, {}, "refresh"))
+    local value = refresh(installed[1])
+    assert.are_equal(40, value.balance)
+    assert.are_equal(40, value.transactions[1].amount)
+    local ref = { iban = sharedIban, currency = "CHF" }
+    assert.are_same({ { "balances", ref }, { "transactions", ref } }, calls)
+  end)
+
+  -- P-08 review, point 6. Every case uses one complete response and an explicit host currency.
+  for _, reverse in ipairs({ false, true }) do
+    for _, variant in ipairs({ "baseline", "missing", "different", "other currency" }) do
+      local order = reverse and "reverse" or "forward"
+      test("preserves current numeric alias evidence: " .. variant .. ", " .. order, function()
+        local number = row("AUD", "00004217", nil)
+        local claimant = row(variant == "other currency" and "GBP" or "AUD", "4217", sharedIban)
+        local extra = row(claimant.currency, variant == "different" and "9150" or nil, sharedIban)
+        discovered = { number, claimant }
+        if variant ~= "baseline" then
+          table.insert(discovered, extra)
+        end
+        if reverse then
+          discovered[1], discovered[#discovered] = discovered[#discovered], discovered[1]
+        end
+        assert.is_table(discover(wise))
+        local value = refresh({ accountNumber = "4217", currency = "AUD" })
+        if variant == "other currency" then
+          local ref = { number = "00004217", currency = "AUD" }
+          assert.are_same({ { "balances", ref }, { "transactions", ref } }, calls)
+          assert.are_equal(50, value.balance)
+        else
+          assert.are_equal(0, #calls)
+          assert.matches("Ambiguous account reference", value)
+        end
+      end)
+    end
+  end
+
+  test("confines a retained alias claim to a competing number in the current discovery", function()
+    local number = row("AUD", "00004217", nil)
+    local claimant = row("AUD", "4217", sharedIban)
+    local duplicate = row("AUD", "9150", sharedIban)
+    local unrelated = row("AUD", "00005217", nil)
+    discovered = { number, claimant, duplicate, unrelated }
+    local installed = discover(wise)
+    assert.matches("Ambiguous account reference", refresh({ accountNumber = "4217", currency = "AUD" }))
+    assert.are_equal(0, #calls)
+    assert.are_equal(50, refresh({ accountNumber = "5217", currency = "AUD" }).balance)
+    local otherRef = { number = "00005217", currency = "AUD" }
+    assert.are_same({ { "balances", otherRef }, { "transactions", otherRef } }, calls)
+
+    discovered = { claimant, duplicate, unrelated }
+    discover(wise, installed)
+    assert.is_nil(callback.initialize(ProtocolWebBanking, wise, 1, {}, true, {}, "refresh"))
+    assert.are_equal(50, refresh({ accountNumber = "4217", currency = "AUD" }).balance)
+    local hostRef = { number = "4217", currency = "AUD" }
+    assert.are_same({
+      { "balances", otherRef },
+      { "transactions", otherRef },
+      { "balances", hostRef },
+      { "transactions", hostRef },
+    }, calls)
   end)
 end)

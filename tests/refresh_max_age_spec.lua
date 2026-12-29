@@ -163,18 +163,40 @@ context("last-refresh max-age clamping", function()
     assert.is_true(captured[1] >= expectedMin and captured[1] <= expectedMax)
   end)
 
-  test("does not inherit an IBAN timestamp shared by multiple currencies", function()
+  for _, currencies in ipairs({ { "CHF", "EUR" }, { "CHF" }, {} }) do
+    local name = #currencies > 0 and table.concat(currencies, " and ") or "no prior list"
+    test("attributes the legacy timestamp with " .. name, function()
+      resetState()
+      LocalStorage[StorageKey.LastRefresh] = { [TEST_IBAN] = os.time() }
+      if #currencies > 0 then
+        local oldAccounts = {}
+        for _, currency in ipairs(currencies) do
+          oldAccounts[#oldAccounts + 1] = { iban = TEST_IBAN, currency = currency }
+        end
+        LocalStorage[StorageKey.Accounts] = oldAccounts
+      end
+      initWithMockSession("refresh")
+      local finish = stubServiceCalls()
+
+      RefreshAccount(REFRESH_ACCOUNT_PARAM, 0, nil, 1, {})
+
+      local captured = finish()
+      if #currencies == 2 then
+        assert.are_equal(1, #captured)
+        assert.is_true(math.abs(_G.assert(captured[1]) - (os.time() - LAST_REFRESH_MAX_AGE_DAYS * 86400)) <= 5)
+      else
+        assert.are_same({ 0 }, captured)
+      end
+    end)
+  end
+
+  test("prefers the qualified timestamp to a newer legacy timestamp", function()
     resetState()
-    LocalStorage[StorageKey.LastRefresh] = { [TEST_IBAN] = os.time() }
-    LocalStorage[StorageKey.Accounts] = {
-      { iban = TEST_IBAN, currency = "CHF" },
-      { iban = TEST_IBAN, currency = "EUR" },
-    }
+    LocalStorage[StorageKey.Accounts] = { { iban = TEST_IBAN, currency = "EUR" } }
+    LocalStorage[StorageKey.LastRefresh] = { [TEST_IBAN] = os.time(), [TEST_KEY] = 86400 }
     initWithMockSession("refresh")
     local finish = stubServiceCalls()
-
     RefreshAccount(REFRESH_ACCOUNT_PARAM, 0, nil, 1, {})
-
     assert.are_same({ 0 }, finish())
   end)
 

@@ -35,25 +35,27 @@ function M.cacheBalances(sess, ref, balancesData)
   local key = accountMapping.referenceKey(ref)
   sess.balancesCache = sess.balancesCache or {}
   sess.balancesCache[key] = false
-  ---@type YAXI.RoutexClient.Result.Balances.Payload.Entry[]?
-  local entries
-  for _, payload in ipairs(balancesData and balancesData.balances or {}) do
-    local account = payload.account
-    local returned = account
-      and accountMapping.reference(account.iban, account.number, account.currency or ref.currency)
-    if returned and accountMapping.referenceKey(returned) == key then
-      if entries then
-        return -- More than one payload claims the requested account.
-      end
-      entries = {}
-      for _, entry in ipairs(payload.balances or {}) do
-        if entry.currency == ref.currency then
-          entries[#entries + 1] = entry
-        end
-      end
+  local payloads = balancesData and balancesData.balances
+  local payload = payloads and payloads[1]
+  if not balancesData or not payloads or not payload or #payloads ~= 1 or #(balancesData.missingAccounts or {}) > 0 then
+    return
+  end
+
+  local entries = {}
+  local currency = ref.currency
+  local balances = payload.balances or {}
+  if not currency and balances[1] then
+    -- A legacy IBAN without a currency can only accept one currency.
+    currency = balances[1].currency
+  end
+  for _, entry in ipairs(balances) do
+    if entry.currency == currency then
+      entries[#entries + 1] = entry
+    elseif not ref.currency then
+      return
     end
   end
-  if entries and #entries > 0 then
+  if #entries > 0 then
     sess.balancesCache[key] = balanceMapping.pickBalance(entries)
   end
 end
@@ -81,12 +83,14 @@ end
 ---@param sess YAXI.MoneyMoney.Session
 ---@param key string
 ---@param paymentTypes MM.PaymentTypeConst[]? Per-account payment types reported in the response
+---@param accountId string? IBAN or number for user-facing errors
 ---@return MM.RefreshAccountResponse
-function M.buildRefreshResponse(sess, key, paymentTypes)
+function M.buildRefreshResponse(sess, key, paymentTypes, accountId)
   local balanceResult = sess.balancesCache and sess.balancesCache[key]
   if not balanceResult then
     -- A fabricated zero balance would silently show the account as empty
-    error(string.format("The bank did not provide a balance for account %s.", key), 0)
+    local account = accountId and ("account " .. accountId) or "this account"
+    error(string.format("The bank did not provide a balance for %s.", account), 0)
   end
 
   local transactions = sess.transactionsCache and sess.transactionsCache[key] or {}

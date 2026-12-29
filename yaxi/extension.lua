@@ -157,15 +157,95 @@ local function protected(fn, ...)
   return errors.protected(session, fn, ...)
 end
 
+---@param data YAXI.MoneyMoney.AccountData
 ---@param ref YAXI.RoutexClient.AccountReference
-local function accountData(ref)
-  local data = storage.getAccountsData()
-  local row = data[accountMapping.referenceKey(ref)]
+local function accountData(data, ref)
+  local key = accountMapping.referenceKey(ref)
+  local row = data[key]
   if row ~= nil then
-    return row
+    return row, key
   end
   local legacy = ref.iban and data[ref.iban]
-  return legacy and legacy.currency == ref.currency and legacy or nil
+  return legacy and legacy.currency == ref.currency and legacy or nil, key
+end
+
+---Find a unique current IBAN row, retaining duplicate and rejected references.
+---@param data YAXI.MoneyMoney.AccountData
+---@param iban string
+---@return YAXI.RoutexClient.Result.Account|false|nil
+local function uniqueIbanRow(data, iban)
+  local match
+  for key, row in pairs(data) do
+    if key:match("^iban:[^:]*:(.+)$") == iban then
+      if match or row == false then
+        return false
+      end
+      match = row
+    end
+  end
+  return match
+end
+
+---@param number string?
+---@return string?
+local function strippedNumber(number)
+  return number and number:match("^%d+$") and number:gsub("^0+", "") or nil
+end
+
+---@param data YAXI.MoneyMoney.AccountData
+---@param number string
+---@param currency string?
+local function resolveReadNumber(data, number, currency)
+  local stripped = strippedNumber(number)
+  if not stripped then
+    return number
+  end
+  local original, ibanAlias
+  for key, row in pairs(data) do
+    local kind, keyCurrency, candidate = key:match("^([%a-]+):([^:]*):(.+)$")
+    if kind == "iban" then
+      keyCurrency = row and row.currency or nil
+      candidate = row and row.number or nil
+    end
+    if keyCurrency == currency and strippedNumber(candidate) == stripped then
+      if kind == "number" then
+        assert(row ~= false and (not original or original == candidate), "Ambiguous account reference")
+        original = candidate
+      elseif kind == "iban" or kind == "alias-number" then
+        ibanAlias = true
+      end
+    end
+  end
+  -- A competing IBAN alias matters when discovery also provides a number reference.
+  assert(not (original and ibanAlias), "Ambiguous account reference")
+  return original or number
+end
+
+---Resolve the provider reference, cache key and metadata from one discovery snapshot.
+---@param account MM.Account
+local function resolveReadAccount(account)
+  local ref = assert(
+    accountMapping.reference(account.iban, account.accountNumber, account.currency),
+    "Account has no usable reference"
+  )
+  local data = storage.getAccountsData()
+  if ref.number then
+    ref.number = resolveReadNumber(data, ref.number, ref.currency)
+  end
+
+  local row, key = accountData(data, ref)
+  assert(row ~= false, "Ambiguous account reference")
+  if not row and ref.iban then
+    -- Discovery can omit currency. Its metadata is independent from the host's read currency.
+    local unqualified = data[accountMapping.referenceKey({ iban = ref.iban })]
+    local legacy = data[ref.iban]
+    if unqualified and uniqueIbanRow(data, ref.iban) == unqualified then
+      row = unqualified
+    elseif legacy and (legacy.currency == nil or legacy.currency == "") and uniqueIbanRow(data, ref.iban) == nil then
+      row = legacy
+    end
+  end
+  return ref, key, row
 end
 
 ---@param account MM.Account
@@ -175,28 +255,7 @@ local function paymentReference(account)
   if not iban or not iban:find("%S") then
     return nil, "Payments require a debtor IBAN."
   end
-
-  local currency = account.currency ~= "" and account.currency or nil
-  local normalizedIban = iban:gsub("%s+", ""):upper()
-  local data = storage.getAccountsData()
-  if currency then
-    local key = accountMapping.referenceKey({ iban = normalizedIban, currency = currency })
-    if data[key] == false then
-      return nil, "Ambiguous debtor account."
-    end
-  else
-    -- Keep currency optional for released callbacks unless discovery shows a conflict.
-    local found = false
-    for key, row in pairs(data) do
-      if key:match("^iban:[^:]+:(.+)$") == normalizedIban then
-        if found or row == false then
-          return nil, "Ambiguous debtor account."
-        end
-        found = true
-      end
-    end
-  end
-  return { iban = iban, currency = currency }
+  return { iban = iban, currency = account.currency ~= "" and account.currency or nil }
 end
 
 ---Clamp `since` to prevent overly broad date ranges on recurring refreshes.
@@ -212,15 +271,11 @@ local function clampSince(sess, key, since, ref)
   local history = storage.getLastRefresh()
   local lastRefresh = history[key] ---@type integer?
   if not lastRefresh and ref.iban and history[ref.iban] then
-    local matches = 0
     for _, old in ipairs(storage.getAccounts() or {}) do
-      if old.iban == ref.iban then
-        matches = matches + 1
-        lastRefresh = old.currency == ref.currency and history[ref.iban] or nil
+      if old.iban == ref.iban and old.currency == ref.currency then
+        lastRefresh = history[ref.iban]
+        break
       end
-    end
-    if matches ~= 1 then
-      lastRefresh = nil
     end
   end
   if not lastRefresh then
@@ -254,10 +309,10 @@ local function fetchBalances(sess, ref, key, accountName)
   if sess.balancesCache and sess.balancesCache[key] ~= nil then
     return nil
   end
-  MM.printStatus(string.format("Fetching balances for %s…", accountName or key))
+  MM.printStatus(string.format("Fetching balances for %s…", accountName or ref.iban or ref.number))
   local challenge = interrupt.mapToChallenge(sess, service.callBalances(sess, { ref }))
   if challenge then
-    sess.phase, sess.pendingRefresh = Phase.Balances, key
+    sess.phase = Phase.Balances
     return challenge
   end
   result.cacheBalances(sess, ref, sess:resultData())
@@ -272,14 +327,17 @@ end
 ---@param accountName string?
 ---@return MM.SessionChallenge?
 local function fetchTransactions(sess, ref, key, since, accountName)
-  assert(sess.balancesCache and sess.balancesCache[key], "The bank did not provide a balance for this account.")
+  assert(
+    sess.balancesCache and sess.balancesCache[key],
+    string.format("The bank did not provide a balance for account %s.", ref.iban or ref.number)
+  )
   if sess.transactionsCache and sess.transactionsCache[key] then
     return nil
   end
-  MM.printStatus(string.format("Fetching transactions for %s…", accountName or key))
+  MM.printStatus(string.format("Fetching transactions for %s…", accountName or ref.iban or ref.number))
   local challenge = interrupt.mapToChallenge(sess, service.callTransactions(sess, ref, since))
   if challenge then
-    sess.phase, sess.pendingRefresh = Phase.Transactions, key
+    sess.phase = Phase.Transactions
     return challenge
   end
   result.cacheTransactions(sess, key, sess:resultData())
@@ -288,11 +346,12 @@ end
 
 ---Build the final refresh response and record the last-refresh timestamp.
 ---@param sess YAXI.MoneyMoney.Session
+---@param ref YAXI.RoutexClient.AccountReference
 ---@param key string
 ---@param paymentTypes MM.PaymentTypeConst[]?
 ---@return MM.RefreshAccountResponse
-local function finishRefresh(sess, key, paymentTypes)
-  local response = result.buildRefreshResponse(sess, key, paymentTypes)
+local function finishRefresh(sess, ref, key, paymentTypes)
+  local response = result.buildRefreshResponse(sess, key, paymentTypes, ref.iban or ref.number)
   local history = storage.getLastRefresh()
   history[key] = os.time()
   storage.setLastRefresh(history)
@@ -310,7 +369,7 @@ function YAXI.SupportsBank(protocol, bankCode, _fetchStatements, _fetchScheduled
     return false
   end
   local conn = Connection.registry[bankCode]
-  if not conn or (isPaymentSession and #conn.paymentTypes == 0) then
+  if not conn then
     return false
   end
   ---@type MM.SupportsBankResponse
@@ -401,20 +460,25 @@ function YAXI.ListAccounts(knownAccounts)
         local alias = ref.iban and accountMapping.reference(nil, row.number, row.currency)
         if alias then
           local aliasKey = accountMapping.referenceKey(alias)
-          aliases[aliasKey] = aliases[aliasKey] == nil
+          aliases[aliasKey] = aliases[aliasKey] == nil and key or false
         end
         local ok, account = pcall(session.connection.mapAccount, session.connection, row)
         if ok and account then
           local number = account.accountNumber or ref.iban or ""
-          counts[number] = (counts[number] or 0) + 1
-          candidates[#candidates + 1] = { key = key, account = account, number = number }
+          if ref.currency then
+            counts[number] = (counts[number] or 0) + 1
+          end
+          candidates[#candidates + 1] = { key = key, ref = ref, account = account, number = number }
         end
       end
     end
     -- Number aliases on IBAN rows also count as claims.
-    for key, unique in pairs(aliases) do
-      if not unique or data[key] ~= nil or installed[key] then
+    for key, ibanKey in pairs(aliases) do
+      if not ibanKey or data[key] ~= nil then
         data[key] = false
+      elseif data[ibanKey] == false then
+        -- A duplicate IBAN loses its row, but still claims this number.
+        data["alias-" .. key] = false
       end
     end
 
@@ -423,10 +487,19 @@ function YAXI.ListAccounts(knownAccounts)
       local account = item.account
       local existing = installed[item.key]
       local pair = string.format("%q:%q", item.number, account.currency)
-      if data[item.key] and (existing or not installedPairs[pair]) then
+      local usable = data[item.key]
+      if item.ref.iban and not item.ref.currency then
+        if uniqueIbanRow(data, item.ref.iban) == false then
+          data[item.key], usable = false, false
+        elseif counts[item.number] and not existing then
+          -- An unqualified new row must not take a known MoneyMoney slot.
+          usable = false
+        end
+      end
+      if usable and (existing or not installedPairs[pair]) then
         if existing then
           account.subAccount = existing.subAccount
-        elseif not account.subAccount and (counts[item.number] > 1 or installedIbans[account.iban]) then
+        elseif not account.subAccount and ((counts[item.number] or 0) > 1 or installedIbans[account.iban]) then
           account.subAccount = account.currency
         end
         local slot = string.format("%q:%q", item.number, account.subAccount or "")
@@ -467,28 +540,17 @@ function YAXI.RefreshAccount(account, since, isKnownTransactionId, step, credent
   )
   return protected(function()
     assert(session, "No active session")
-    local ref = assert(
-      accountMapping.reference(account.iban, account.accountNumber, account.currency),
-      "Account has no usable reference"
-    )
-    local key = accountMapping.referenceKey(ref)
-    local row = accountData(ref)
-    assert(row ~= false, "Ambiguous account reference")
+    local ref, key, row = resolveReadAccount(account)
     since = clampSince(session, key, since, ref)
     local paymentTypes = {} ---@type MM.PaymentTypeConst[]?
     if ref.iban then
       paymentTypes = accountMapping.derivePaymentTypes(row, session.connection)
     end
 
-    if not step or step == 1 then
-      assert(not session.pendingRefresh, "Finish the pending account authorization first")
-    else
-      assert(session.pendingRefresh == key, "No authorization pending for this account")
-      session.pendingRefresh = nil
+    if step and step ~= 1 then
       local obResponse = service.respondToInterrupt(session, credentials --[[@as MM.TanCredentials|MM.TanMethod[] ]])
       local challenge = interrupt.mapToChallenge(session, obResponse)
       if challenge then
-        session.pendingRefresh = key
         return challenge
       end
       if session.phase == Phase.Balances then
@@ -500,7 +562,7 @@ function YAXI.RefreshAccount(account, since, isKnownTransactionId, step, credent
 
     local challenge = fetchBalances(session, ref, key, account.name)
       or fetchTransactions(session, ref, key, since or 0, account.name)
-    return challenge or finishRefresh(session, key, paymentTypes)
+    return challenge or finishRefresh(session, ref, key, paymentTypes)
   end)
 end
 
@@ -555,12 +617,7 @@ function YAXI.SubmitPayment(step, account, payment, tanMethod, credentials)
   return protected(function()
     assert(session, "No active session")
 
-    if #session.connection.paymentTypes == 0 then
-      return "Payments are disabled for this bank connection."
-    end
-    -- A pending bank challenge belongs to the existing transfer.
-    local starting = step == 1 and not (session.dialog or session.redirect)
-    if starting then
+    if step == 1 then
       session:resetInterruptState()
 
       -- Banks without native VoP get a synthetic confirmation BEFORE `callTransfer`,
@@ -578,7 +635,7 @@ function YAXI.SubmitPayment(step, account, payment, tanMethod, credentials)
       end
     end
 
-    if session.pendingVopWarning or starting then
+    if session.pendingVopWarning or step == 1 then
       session.pendingVopWarning = nil
       local ref, err = paymentReference(account)
       if not ref then
@@ -614,7 +671,7 @@ function YAXI.MapAccount(account)
       session.discoveredIdentities[accountMapping.referenceKey(ref)] = account
       return nil
     end
-    local row = accountData(ref)
+    local row = accountData(storage.getAccountsData(), ref)
     if row then
       local mapped = session.connection:mapAccount(row)
       if mapped.accountNumber == account.accountNumber and mapped.bankCode == account.bankCode then
